@@ -63,7 +63,7 @@
       display: block;
     }
   </style>
-  <script src="https://cdn.jsdelivr.net/npm/@ruffle-rs/ruffle@0.2.0-nightly.2025.10.2/ruffle.min.js"></script>
+  <script src="https://gcore.jsdelivr.net/npm/@ruffle-rs/ruffle@0.2.0-nightly.2025.10.2/ruffle.min.js"></script>
 </head>
 <body>
   <div id="flash-container"></div>
@@ -116,8 +116,8 @@
         player.style.height = "100%";
         player.style.background = "black";
         container.appendChild(player);
-        player.config = { base: "https://cdn.jsdelivr.net/gh/NashLegend/Plants.VS.Zombies@master/", urlRewriteRules: [["http://fpdownload.adobe.com/pub/swz/tlf/2.0.0.232/textLayout_2.0.0.232.swz", "https://cdn.jsdelivr.net/gh/NashLegend/Plants.VS.Zombies@master/textLayout_2.0.0.232.swz"]] };
-        player.load("https://cdn.jsdelivr.net/gh/NashLegend/Plants.VS.Zombies@master/pvz.swf");
+        player.config = { base: "https://gcore.jsdelivr.net/gh/NashLegend/Plants.VS.Zombies@master/", urlRewriteRules: [["http://fpdownload.adobe.com/pub/swz/tlf/2.0.0.232/textLayout_2.0.0.232.swz", "https://gcore.jsdelivr.net/gh/NashLegend/Plants.VS.Zombies@master/textLayout_2.0.0.232.swz"]] };
+        player.load("https://gcore.jsdelivr.net/gh/NashLegend/Plants.VS.Zombies@master/pvz.swf");
       } else {
         container.textContent = "Ruffle failed to load."; 
       }
