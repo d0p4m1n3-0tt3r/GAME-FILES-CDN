@@ -48,126 +48,148 @@
     <script>
 
 var loadingText = document.querySelector("#loading-text");
-    let totalBytes = 0;
-    let loadedBytes = 0;
+var loadedBytes = 0;
+var totalBytes = 0;
+var baseElement = document.querySelector("base");
+var baseUrl = new URL(baseElement.href);
+var cacheName = "20mins-cache-v3";
+var requestTimeoutMs = 20000;
 
-    async function fetchWithProgress(url) {
-      const response = await fetch(url);
-      const reader = response.body.getReader();
-      let chunks = [];
-      let received = 0;
-      while (true) {
-        const {
-          done,
-          value
-        } = await reader.read();
-        if (done) break;
-        received += value.length;
-        loadedBytes += value.length;
-        chunks.push(value);
-        let mbDone = (loadedBytes / (1024 * 1024)).toFixed(2);
-        let mbTotal = '48.02';
-        loadingText.textContent = `LOADING... ${mbDone} MB / ${mbTotal} MB`;
-      }
-      let fullBuffer = new Uint8Array(received);
-      let offset = 0;
-      for (let chunk of chunks) {
-        fullBuffer.set(chunk, offset);
-        offset += chunk.length;
-      }
-      return fullBuffer.buffer;
-    }
+function setLoading(message) {
+  if (loadingText) loadingText.textContent = message;
+}
 
-    async function mergeFiles(fileParts, cacheKey) {
-      const cache = await caches.open("20mins-cache");
-      const cachedResponse = await cache.match(cacheKey);
+async function fetchBlob(url) {
+  var controller = new AbortController();
+  var timeout = setTimeout(function () { controller.abort(); }, requestTimeoutMs);
+  try {
+    var response = await fetch(url, { signal: controller.signal, cache: "no-store" });
+    if (!response.ok) throw new Error("HTTP " + response.status + " for " + url);
+    var blob = await response.blob();
+    loadedBytes += blob.size;
+    setLoading("LOADING... " + (loadedBytes / 1048576).toFixed(1) + " MB" +
+      (totalBytes ? " / " + (totalBytes / 1048576).toFixed(1) + " MB" : ""));
+    return blob;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function mergeFiles(fileParts, cacheKey) {
+  var cache = null;
+  try {
+    if (window.isSecureContext && "caches" in window) {
+      cache = await caches.open(cacheName);
+      var cacheUrl = new URL(cacheKey, baseUrl).href;
+      var cachedResponse = await cache.match(cacheUrl);
       if (cachedResponse) {
-        const blob = await cachedResponse.blob();
-        return URL.createObjectURL(blob);
+        var cachedBlob = await cachedResponse.blob();
+        return URL.createObjectURL(cachedBlob);
       }
-      const buffers = await Promise.all(
-        fileParts.map(part => fetchWithProgress(part))
-      );
-      const mergedBlob = new Blob(buffers);
-      const response = new Response(mergedBlob);
-      await cache.put(cacheKey, response);
-      return URL.createObjectURL(mergedBlob);
+    }
+  } catch (error) {
+    console.warn("Game cache unavailable; downloading without cache.", error);
+    cache = null;
+  }
+
+  var parts = [];
+  for (var i = 0; i < fileParts.length; i++) {
+    setLoading("LOADING... downloading " + (i + 1) + " of " + fileParts.length);
+    parts.push(await fetchBlob(new URL(fileParts[i], baseUrl).href));
+  }
+  var mergedBlob = new Blob(parts, {
+    type: cacheKey.endsWith(".wasm") ? "application/wasm" : "application/octet-stream"
+  });
+  parts.length = 0;
+
+  if (cache) {
+    try {
+      await cache.put(cacheUrl, new Response(mergedBlob));
+    } catch (error) {
+      console.warn("Could not save game cache; continuing without it.", error);
+    }
+  }
+  return URL.createObjectURL(mergedBlob);
+}
+
+function getParts(file, start, end) {
+  var parts = [];
+  for (var i = start; i <= end; i++) parts.push(file + ".part" + i);
+  return parts;
+}
+
+function showLoadError(error) {
+  console.error("Game startup failed:", error);
+  var detail = error && error.name === "AbortError"
+    ? "A game file download timed out. Check the connection and retry."
+    : "A game file could not be downloaded or started. " +
+      (error && error.message ? error.message : String(error));
+  setLoading("Unable to start: " + detail);
+  var warning = document.querySelector("#unity-warning");
+  if (warning) {
+    warning.textContent = detail;
+    warning.style.display = "block";
+  }
+}
+
+(async function startGame() {
+  try {
+    var dataFiles = getParts("Build/20minutes.data", 1, 2);
+    var wasmFiles = getParts("Build/20minutes.wasm", 1, 2);
+    var dataUrl = await mergeFiles(dataFiles, "20minutes.data");
+    var wasmUrl = await mergeFiles(wasmFiles, "20minutes.wasm");
+    var canvas = document.querySelector("#unity-canvas");
+    var loadingBar = document.querySelector("#unity-loading-bar");
+    var progressBarFull = document.querySelector("#unity-progress-bar-full");
+    var warningBanner = document.querySelector("#unity-warning");
+    var buildUrl = "Build";
+    var config = {
+      arguments: [],
+      dataUrl: dataUrl,
+      frameworkUrl: buildUrl + "/20minutes.framework.js",
+      codeUrl: wasmUrl,
+      streamingAssetsUrl: "StreamingAssets",
+      companyName: "Flanne",
+      productName: "MinutesTillDawn",
+      productVersion: "0.6.6",
+      showBanner: function (message) {
+        if (warningBanner) {
+          warningBanner.textContent = message;
+          warningBanner.style.display = "block";
+        }
+      }
+    };
+
+    if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) {
+      var meta = document.createElement("meta");
+      meta.name = "viewport";
+      meta.content = "width=device-width, height=device-height, initial-scale=1.0, user-scalable=no, shrink-to-fit=yes";
+      document.head.appendChild(meta);
     }
 
-    function getParts(file, start, end) {
-      let parts = [];
-      for (let i = start; i <= end; i++) {
-        parts.push(file + ".part" + i);
+    loadingBar.style.display = "block";
+    var script = document.createElement("script");
+    script.src = new URL(buildUrl + "/20minutes.loader.js", baseUrl).href;
+    script.onerror = function () {
+      showLoadError(new Error("Unity loader script could not be downloaded."));
+    };
+    script.onload = function () {
+      if (typeof createUnityInstance !== "function") {
+        showLoadError(new Error("Unity loader did not initialize."));
+        return;
       }
-      return parts;
-    }
-    (async () => {
-      const [dataUrl, wasmUrl] = await Promise.all([
-        mergeFiles(getParts("Build/20minutes.data", 1, 2), "20minutes.data"),
-        mergeFiles(getParts("Build/20minutes.wasm", 1, 2), "20minutes.wasm"),
-      ]);
-      var container = document.querySelector("#unity-container");
-      var canvas = document.querySelector("#unity-canvas");
-      var loadingBar = document.querySelector("#unity-loading-bar");
-      var progressBarFull = document.querySelector("#unity-progress-bar-full");
-      var warningBanner = document.querySelector("#unity-warning");
-
-      function unityShowBanner(msg, type) {
-
-      }
-
-      var buildUrl = "Build";
-      var loaderUrl = buildUrl + "/20minutes.loader.js";
-      var config = {
-        arguments: [],
-        dataUrl: dataUrl,
-        frameworkUrl: buildUrl + "/20minutes.framework.js",
-        codeUrl: wasmUrl,
-        streamingAssetsUrl: "StreamingAssets",
-        companyName: "Flanne",
-        productName: "MinutesTillDawn",
-        productVersion: "0.6.6",
-        showBanner: unityShowBanner,
-        // errorHandler: function(err, url, line) {
-        //    alert("error " + err + " occurred at line " + line);
-        //    // Return 'true' if you handled this error and don't want Unity
-        //    // to process it further, 'false' otherwise.
-        //    return true;
-        // },
-      };
-
-      // By default Unity keeps WebGL canvas render target size matched with
-      // the DOM size of the canvas element (scaled by window.devicePixelRatio)
-      // Set this to false if you want to decouple this synchronization from
-      // happening inside the engine, and you would instead like to size up
-      // the canvas DOM size and WebGL render target sizes yourself.
-      // config.matchWebGLToCanvasSize = false;
-
-      if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) {
-        // Mobile device style: fill the whole browser client area with the game canvas:
-        var meta = document.createElement('meta');
-        meta.name = 'viewport';
-        meta.content = 'width=device-width, height=device-height, initial-scale=1.0, user-scalable=no, shrink-to-fit=yes';
-        document.getElementsByTagName('head')[0].appendChild(meta);
-      }
-
-
-      loadingBar.style.display = "block";
-
-      var script = document.createElement("script");
-      script.src = loaderUrl;
-      script.onload = () => {
-        createUnityInstance(canvas, config, (progress) => {
-          progressBarFull.style.width = 100 * progress + "%";
-        }).then((unityInstance) => {
-          loadingBar.style.display = "none";
-          loadingText.remove();
-        }).catch((message) => {
-          alert(message);
-        });
-      };
-      document.body.appendChild(script);
-    })();
+      createUnityInstance(canvas, config, function (progress) {
+        progressBarFull.style.width = (100 * progress) + "%";
+      }).then(function () {
+        loadingBar.style.display = "none";
+        if (loadingText) loadingText.remove();
+      }).catch(showLoadError);
+    };
+    document.body.appendChild(script);
+  } catch (error) {
+    showLoadError(error);
+  }
+})();
     </script>
   </body>
 </html>
